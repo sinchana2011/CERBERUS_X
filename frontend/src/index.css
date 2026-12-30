@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 48 25% 95%;
+    --foreground: 53 12% 14%;
+    --card: 0 0% 100%;
+    --card-foreground: 53 12% 14%;
+    --primary: 31 73% 45%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 43 20% 91%;
+    --secondary-foreground: 53 12% 14%;
+    --muted: 43 20% 91%;
+    --muted-foreground: 41 6% 44%;
+    --accent: 35 48% 70%;
+    --accent-foreground: 53 12% 14%;
+    --destructive: 6 51% 55%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 43 23% 88%;
+    --input: 43 23% 88%;
+    --ring: 31 73% 45%;
+    --radius: 0.75rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-[#F6F5F0] text-[#292820] font-sans;
+  }
+}
+
+/* Custom minimal warm scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F6F5F0;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D9B98C;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #C87620;
+}
+
+/* React Flow light theme overrides */
+.react-flow__controls {
+  background: #FFFFFF !important;
+  border: 1px solid #E8E4DA !important;
+  border-radius: 10px !important;
+  box-shadow: 0 2px 8px rgba(41, 40, 32, 0.06) !important;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background: #FFFFFF !important;
+  border-bottom: 1px solid #E8E4DA !important;
+  fill: #292820 !important;
+}
+
+.react-flow__controls-button:hover {
+  background: #F6F5F0 !important;
+  fill: #C87620 !important;
+}
+
+.react-flow__minimap {
+  background: #FFFFFF !important;
+  border: 1px solid #E8E4DA !important;
+  border-radius: 10px !important;
+  box-shadow: 0 2px 8px rgba(41, 40, 32, 0.06) !important;
+}
