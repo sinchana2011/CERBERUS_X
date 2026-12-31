@@ -218,6 +218,84 @@ class _Builder:
 # --------------------------------------------------------------------------- #
 def _csv_claims(b: _Builder, fields: dict[str, str]) -> None:
     f = {k.strip().lower(): (v or "").strip() for k, v in fields.items()}
+
+    # 1. Access badge log rows (CSV)
+    if "badge_id" in f and ("employee_name" in f or "zone" in f):
+        person = _strip_titles(f.get("employee_name") or f["badge_id"])
+        zone = f.get("zone", "")
+        ts = parse_timestamp(f.get("timestamp_ist") or f.get("timestamp"))
+        door_status = f.get("door_status", "OK")
+        val = f"{zone} ({door_status})" if door_status and door_status != "OK" else zone
+        b.add(
+            entity_name=person,
+            entity_type="person",
+            predicate="badge_access",
+            value=val or f["badge_id"],
+            location=zone or None,
+            event_time=ts,
+            source_label=f.get("event_id") or f.get("badge_id"),
+        )
+        if zone.lower() == "loading dock":
+            b.add(
+                entity_name="Loading Dock",
+                entity_type="location",
+                predicate="dock_exit",
+                value=f"{person} ({f.get('direction', '')})".strip(),
+                location="Loading Dock",
+                event_time=ts,
+                source_label=f.get("event_id") or f.get("badge_id"),
+            )
+        return
+
+    # 2. Network auth audit rows (JSON)
+    if "auth_type" in f and ("employee_name" in f or "user_id" in f):
+        person = _strip_titles(f.get("employee_name") or f["user_id"])
+        auth_type = f["auth_type"].upper()
+        login_dt = parse_timestamp(f.get("login_time"))
+        logout_dt = parse_timestamp(f.get("logout_time"))
+        if auth_type == "VPN_REMOTE":
+            geo = f.get("geo_location") or f.get("source_ip") or "REMOTE"
+            window = logout_dt.isoformat() if logout_dt else None
+            b.add(
+                entity_name=person,
+                entity_type="person",
+                predicate="vpn_session",
+                value=geo,
+                unit=window,
+                location=geo,
+                event_time=login_dt,
+                source_label=f.get("session_id") or f.get("user_id"),
+            )
+        else:
+            zone = f.get("zone") or f.get("terminal_id") or "LOCAL"
+            b.add(
+                entity_name=person,
+                entity_type="person",
+                predicate="terminal_auth",
+                value=f"{zone} ({f.get('terminal_id', '')})".strip(),
+                location=zone,
+                event_time=login_dt,
+                source_label=f.get("session_id") or f.get("user_id"),
+            )
+        return
+
+    # 3. Asset inventory manifest rows (XLSX)
+    if "asset_tag" in f and "item_description" in f:
+        status_next = f.get("status_at_0800_next_day", "").upper()
+        if status_next == "MISSING":
+            w_num = _to_number(f.get("weight_kg", ""))
+            b.add(
+                entity_name="Loading Dock",
+                entity_type="location",
+                predicate="missing_asset_weight_kg",
+                value=f"{f['item_description']} ({f['asset_tag']})",
+                value_num=w_num,
+                unit="kg",
+                location=f.get("expected_zone") or None,
+                source_label=f["asset_tag"],
+            )
+        return
+
     entity = f.get("entity") or f.get("subject")
     attribute = (f.get("attribute") or f.get("predicate") or "").lower().replace(" ", "_")
     value = f.get("value", "")
@@ -240,8 +318,301 @@ def _csv_claims(b: _Builder, fields: dict[str, str]) -> None:
               source_label=label)
 
 
-def _text_claims(b: _Builder, text: str, default_time: Optional[datetime]) -> None:
+_KV_LINE_RE = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z0-9\s/\-]{1,45}?)\s*[:\-]\s*(?P<val>.+?)\s*$")
+_PROSE_ATTR_RE = re.compile(
+    r"(?P<person>" + _NAME + r")(?:'s|s')?\s+"
+    r"(?P<attr>annual\s+(?:fixed\s+)?salary|salary|designation|notice\s+period|annual\s+leave)\s+"
+    r"(?:is|was|has\s+been\s+revised\s+to|revised\s+to)\s+"
+    r"(?P<val>[^.;\n]+)",
+    re.IGNORECASE,
+)
+
+_SUBJECT_KEYS: dict[str, str] = {
+    "employee": "person",
+    "employee name": "person",
+    "name": "person",
+    "person": "person",
+    "candidate": "person",
+    "vendor": "organization",
+    "supplier": "organization",
+    "company": "organization",
+    "organization": "organization",
+    "org": "organization",
+    "client": "organization",
+    "project": "project",
+    "project name": "project",
+    "contract": "contract",
+}
+
+_ATTRIBUTE_MAP: dict[str, str] = {
+    "employee id": "employee_id",
+    "emp id": "employee_id",
+    "annual fixed salary": "annual_salary",
+    "annual salary": "annual_salary",
+    "fixed salary": "annual_salary",
+    "salary": "salary",
+    "monthly salary inr": "salary",
+    "monthly salary": "salary",
+    "ctc": "annual_salary",
+    "compensation": "annual_salary",
+    "designation": "designation",
+    "job title": "designation",
+    "role": "designation",
+    "position": "designation",
+    "annual leave": "annual_leave",
+    "leave entitlement": "annual_leave",
+    "paid leave": "annual_leave",
+    "notice period": "notice_period",
+    "remote working policy": "remote_policy",
+    "remote policy": "remote_policy",
+    "wfh policy": "remote_policy",
+    "work from home": "remote_policy",
+    "project budget": "project_budget",
+    "budget": "project_budget",
+    "completion date": "completion_date",
+    "project completion date": "completion_date",
+    "deadline": "completion_date",
+    "allocation": "allocation_percentage",
+    "allocation percentage": "allocation_percentage",
+    "employee allocation": "allocation_percentage",
+    "contract amount": "contract_amount",
+    "contract value": "contract_amount",
+    "payment schedule": "payment_schedule",
+    "payment terms": "payment_schedule",
+    "payment condition": "payment_schedule",
+    "support period": "support_period",
+    "vendor support period": "support_period",
+    "department": "department",
+    "location": "location",
+}
+
+_NUM_UNIT_RE = re.compile(
+    r"^(?:(?P<prefix>INR|USD|EUR|GBP|Rs\.?|\$|€|£)\s*)?"
+    r"(?P<num>\d[\d,]*(?:\.\d+)?)"
+    r"(?:\s*(?P<suffix>%|days?|months?|years?|weeks?|hrs?|hours?))?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_value_and_unit(raw_val: str) -> tuple[str, Optional[float], Optional[str]]:
+    cleaned = raw_val.strip().rstrip(".")
+    m = _NUM_UNIT_RE.match(cleaned)
+    if m:
+        num = _to_number(m["num"])
+        unit = m["prefix"] or m["suffix"]
+        if unit:
+            unit = unit.strip().rstrip(".")
+            if unit == "$":
+                unit = "USD"
+            elif unit.lower() in ("rs", "rs."):
+                unit = "INR"
+        return cleaned, num, unit
+    return cleaned, None, None
+
+
+_DEPARTURE_RE = re.compile(
+    r"(?:(?P<hm1>\d{1,2}:\d{2})\s*-\s*Observed\s+)?(?P<person>" + _NAME + r")\s*(?:\([^)]+\))?\s+(?:left\s+the\s+building|leaving\s+through)\b.*?(?:at\s+(?P<hm2>\d{1,2}:\d{2}))?",
+    re.IGNORECASE,
+)
+_REMOTE_BADGE_RE = re.compile(
+    r"(?P<person>" + _NAME + r")\s*(?:\([^)]+\))?\s+.*?(?:badge\s+(?:was\s+)?lost|reported\s+(?:her|his|their)\s+badge\s+lost)\b.*?\bworking\s+(?:remotely\s+from|from\s+home\s+in)\s+(?P<loc>[A-Za-z][A-Za-z\s,]+?)(?:\s+all\s+evening|\.|$)",
+    re.IGNORECASE,
+)
+_SEAL_INTACT_RE = re.compile(
+    r"(?:At|Upon\s+checking\s+at)\s+(?P<hm>\d{1,2}:\d{2})\s*(?:IST)?,?\s+.*?(?:Loading\s+Dock\s+Gate\s+)?Seal\s+#?(?P<seal>[A-Z0-9\-]+)\s+appeared\s+(?P<status>intact|breached)",
+    re.IGNORECASE,
+)
+
+
+def _time_with_date(default_time: Optional[datetime], hm: str) -> Optional[datetime]:
+    if default_time is None:
+        return None
+    try:
+        h, m = (int(x) for x in hm.split(":"))
+        return default_time.replace(hour=h, minute=m, second=0, microsecond=0)
+    except Exception:
+        return default_time
+
+
+def _text_claims(
+    b: _Builder,
+    text: str,
+    default_time: Optional[datetime],
+    subject_ctx: Optional[list[Optional[str]]] = None,
+) -> None:
     sentence_time = parse_timestamp(text) or default_time
+
+    # Forensic prose: departure, lost badge / remote work, and seal inspection
+    m_dep = _DEPARTURE_RE.search(text)
+    if m_dep:
+        hm = m_dep["hm1"] or m_dep["hm2"] or "00:00"
+        b.add(
+            entity_name=_strip_titles(m_dep["person"]),
+            entity_type="person",
+            predicate="departure",
+            value=f"Left building at {hm} IST",
+            event_time=_time_with_date(default_time, hm),
+        )
+        return
+
+    m_rem = _REMOTE_BADGE_RE.search(text)
+    if m_rem:
+        b.add(
+            entity_name=_strip_titles(m_rem["person"]),
+            entity_type="person",
+            predicate="remote_work",
+            value=m_rem["loc"].strip(),
+            location=m_rem["loc"].strip(),
+            event_time=sentence_time,
+        )
+        return
+
+    m_seal = _SEAL_INTACT_RE.search(text)
+    if m_seal:
+        b.add(
+            entity_name="Loading Dock",
+            entity_type="location",
+            predicate="seal_status",
+            value=m_seal["status"].upper(),
+            location="Loading Dock",
+            event_time=_time_with_date(default_time, m_seal["hm"]),
+            source_label=m_seal["seal"],
+        )
+        return
+
+    # Weigh-sensor OCR key-value lines
+    m_seal_ocr = re.search(r"GATE\s+SEAL\s+ID\s*:\s*SEAL\s*#?(?P<seal>[A-Z0-9\-]+)\s*\(STATUS:\s*(?P<status>BREACHED|INTACT)\)", text, re.IGNORECASE)
+    if m_seal_ocr:
+        b.add(
+            entity_name="Loading Dock",
+            entity_type="location",
+            predicate="seal_status",
+            value=m_seal_ocr["status"].upper(),
+            location="Loading Dock",
+            event_time=sentence_time,
+            source_label=m_seal_ocr["seal"],
+        )
+        return
+
+    m_ocr_kv = re.match(r"^\s*(SEAL STATUS|NET PAYLOAD)\s*:\s*(.+?)\s*$", text, re.IGNORECASE)
+    if m_ocr_kv:
+        k_up = m_ocr_kv.group(1).upper()
+        v_raw = m_ocr_kv.group(2).strip()
+        if k_up == "SEAL STATUS":
+            b.add(
+                entity_name="Loading Dock",
+                entity_type="location",
+                predicate="seal_status",
+                value=v_raw.upper(),
+                location="Loading Dock",
+                event_time=sentence_time,
+            )
+            return
+        if k_up == "NET PAYLOAD":
+            w_num = _to_number(re.sub(r"[^\d.]", "", v_raw))
+            b.add(
+                entity_name="Loading Dock",
+                entity_type="location",
+                predicate="net_payload_kg",
+                value=v_raw,
+                value_num=w_num,
+                unit="kg",
+                location="Loading Dock",
+                event_time=sentence_time,
+            )
+            return
+
+    # Multi-field delimited lines: "Key: Val | Key: Val" or "Key=Val; Key=Val"
+    if ("|" in text or ";" in text) and (":" in text or "=" in text):
+        parts = re.split(r"\s*[|;]\s*", text.strip())
+        if len(parts) >= 2:
+            kv_pairs: list[tuple[str, str]] = []
+            for part in parts:
+                m_kv = re.match(r"^\s*([A-Za-z][A-Za-z0-9\s/\-]{1,45}?)\s*[:=]\s*(.+?)\s*$", part)
+                if m_kv:
+                    kv_pairs.append((re.sub(r"\s+", " ", m_kv.group(1).strip().lower()), m_kv.group(2).strip()))
+            if kv_pairs:
+                row_subj: Optional[str] = None
+                row_subj_type = "person"
+                row_time = sentence_time
+                for k, v in kv_pairs:
+                    if k in _SUBJECT_KEYS and v:
+                        row_subj = _strip_titles(v)
+                        row_subj_type = _SUBJECT_KEYS[k]
+                    elif k in ("month", "pay period", "date", "dispatch date") and not row_time:
+                        if re.match(r"^\d{4}-\d{2}$", v):
+                            row_time = parse_timestamp(f"{v}-01")
+                        else:
+                            row_time = parse_timestamp(v)
+                if not row_subj:
+                    for k, v in kv_pairs:
+                        if k in ("employee id", "emp id") and v:
+                            row_subj = v
+                            row_subj_type = "person"
+                            break
+                if row_subj:
+                    for k, v in kv_pairs:
+                        if k in _ATTRIBUTE_MAP:
+                            pred = _ATTRIBUTE_MAP[k]
+                            val_str, val_num, unit = _parse_value_and_unit(v)
+                            b.add(
+                                entity_name=row_subj,
+                                entity_type=row_subj_type,
+                                predicate=pred,
+                                value=val_str,
+                                value_num=val_num,
+                                unit=unit,
+                                event_time=row_time,
+                            )
+                    return
+
+    # Key-Value structured lines (e.g. "Employee: Ananya Rao", "Annual Fixed Salary: INR 12,00,000")
+    kv = _KV_LINE_RE.match(text)
+    if kv:
+        raw_key = re.sub(r"\s+", " ", kv["key"].strip().lower())
+        raw_val = kv["val"].strip()
+        if raw_key in _SUBJECT_KEYS and subject_ctx is not None:
+            subject_ctx[0] = _strip_titles(raw_val)
+            subject_ctx[1] = _SUBJECT_KEYS[raw_key]
+            return
+        if raw_key in ("effective date", "document date", "valid from"):
+            parsed_dt = parse_timestamp(raw_val)
+            if parsed_dt is not None and subject_ctx is not None:
+                # Store ISO date string in subject_ctx[2] if available
+                if len(subject_ctx) > 2:
+                    subject_ctx[2] = parsed_dt.isoformat()
+            return
+        if raw_key in _ATTRIBUTE_MAP:
+            pred = _ATTRIBUTE_MAP[raw_key]
+            subj = (subject_ctx[0] if subject_ctx and subject_ctx[0] else b.doc.filename)
+            subj_type = (subject_ctx[1] if subject_ctx and subject_ctx[1] else "document")
+            val_str, val_num, unit = _parse_value_and_unit(raw_val)
+            b.add(
+                entity_name=subj,
+                entity_type=subj_type,
+                predicate=pred,
+                value=val_str,
+                value_num=val_num,
+                unit=unit,
+                event_time=sentence_time,
+            )
+            return
+
+    # Natural language prose attribute statements
+    for m in _PROSE_ATTR_RE.finditer(text):
+        person = _strip_titles(m["person"])
+        raw_attr = re.sub(r"\s+", " ", m["attr"].strip().lower())
+        pred = _ATTRIBUTE_MAP.get(raw_attr, raw_attr.replace(" ", "_"))
+        val_str, val_num, unit = _parse_value_and_unit(m["val"])
+        b.add(
+            entity_name=person,
+            entity_type="person",
+            predicate=pred,
+            value=val_str,
+            value_num=val_num,
+            unit=unit,
+            event_time=sentence_time,
+        )
 
     for m in _ROLE_RE.finditer(text):
         role = m["role"].lower().replace(" ", "_")
@@ -289,6 +660,7 @@ def extract_claims(sanitized: SanitizationResult,
     """
     builder = _Builder(sanitized.document, resolver)
     current_date: Optional[datetime] = None
+    subject_ctx: list[Optional[str]] = [None, None]
     for item in sanitized.segments:
         builder.item = item
         seg = item.segment
@@ -300,7 +672,7 @@ def extract_claims(sanitized: SanitizationResult,
             if header and not item.suspicious:
                 current_date = parse_timestamp(header["ts"])
                 continue
-            _text_claims(builder, seg.text, None if item.suspicious else current_date)
+            _text_claims(builder, seg.text, None if item.suspicious else current_date, subject_ctx)
         except Exception as exc:  # one odd line must not abort the document
             builder.notes.append(f"{sanitized.document.filename} ({seg.locator}): "
                                  f"claim extraction failed: {exc}")

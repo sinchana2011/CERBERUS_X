@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import BackendSettings, get_settings
@@ -24,6 +24,7 @@ from backend.schemas import (
     HealthResponse,
     UploadAnalysisResponse,
 )
+from backend.scan_service import build_searchable_pdf, preview_scanned_pages
 from backend.service import AnalysisNotFoundError, CerberusService, InvalidUploadError
 from core import llm as core_llm
 from core.extractor import EXTENSION_TYPES, ocr_status
@@ -91,6 +92,59 @@ def create_app(settings: Optional[BackendSettings] = None) -> FastAPI:
             payloads.append((upload.filename or "", content))
         try:
             return service.ingest_uploads(payloads)
+        except InvalidUploadError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+    @app.post("/api/scan/preview", tags=["analysis"])
+    async def scan_preview(
+        files: list[UploadFile] = File(...),
+    ) -> dict:
+        if not files:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one scanned page image is required.",
+            )
+        pages: list[tuple[str, bytes]] = []
+        for upload in files:
+            content = await upload.read()
+            pages.append((upload.filename or "", content))
+        return preview_scanned_pages(pages)
+
+    @app.post(
+        "/api/scan/ingest",
+        response_model=UploadAnalysisResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["analysis"],
+    )
+    async def scan_ingest(
+        files: list[UploadFile] = File(...),
+        document_name: str = Form("scanned_document.pdf"),
+        service: CerberusService = Depends(get_service),
+    ) -> UploadAnalysisResponse:
+        if not files:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one scanned page image is required.",
+            )
+        pages: list[tuple[str, bytes]] = []
+        for upload in files:
+            content = await upload.read()
+            pages.append((upload.filename or "", content))
+        try:
+            pdf_bytes = build_searchable_pdf(pages)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Could not assemble searchable PDF: {exc}",
+            ) from exc
+        safe_name = document_name.strip() or "scanned_document.pdf"
+        if not safe_name.lower().endswith(".pdf"):
+            safe_name = f"{safe_name}.pdf"
+        try:
+            return service.ingest_uploads([(safe_name, pdf_bytes)])
         except InvalidUploadError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

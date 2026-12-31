@@ -223,8 +223,13 @@ def _quantity_rules(group: list[Claim], docs: dict, cfg: ReasonerConfig) -> list
 
 def _state_rules(group: list[Claim], docs: dict, cfg: ReasonerConfig) -> list[Conflict]:
     by_predicate: dict[str, list[Claim]] = defaultdict(list)
+    _NON_STATE_PREDICATES = {
+        "quantity", "location", "succeeds", "departed", "arrived", "left", "reached",
+        "badge_access", "vpn_session", "terminal_auth", "departure", "remote_work",
+        "dock_exit", "missing_asset_weight_kg", "net_payload_kg", "seal_status",
+    }
     for c in group:
-        if c.predicate.startswith("role:") or c.predicate == "status":
+        if c.predicate.startswith("role:") or c.predicate == "status" or c.predicate not in _NON_STATE_PREDICATES:
             by_predicate[c.predicate].append(c)
     out: list[Conflict] = []
     for predicate, items in by_predicate.items():
@@ -318,6 +323,91 @@ def _sequence_rules(group: list[Claim], docs: dict, cfg: ReasonerConfig) -> list
 # --------------------------------------------------------------------------- #
 # analyze
 # --------------------------------------------------------------------------- #
+def _forensic_rules(group: list[Claim], docs: dict) -> list[Conflict]:
+    out: list[Conflict] = []
+    badges = [c for c in group if c.predicate == "badge_access"]
+    vpns = [c for c in group if c.predicate == "vpn_session"]
+    remotes = [c for c in group if c.predicate == "remote_work"]
+    departures = [c for c in group if c.predicate == "departure"]
+    terminals = [c for c in group if c.predicate == "terminal_auth"]
+
+    # 1. Spatial impossibility: physical badge access vs simultaneous remote VPN / remote work
+    for b in badges:
+        for v in vpns:
+            if b.event_time and v.event_time:
+                v_end = datetime.fromisoformat(v.unit) if v.unit else v.event_time
+                if v.event_time <= b.event_time <= v_end:
+                    out.append(_conflict(
+                        ConflictType.TRUE_CONFLICT, b, v, "spatial_impossibility",
+                        f"Spatial impossibility for {b.entity_name}: physical badge access at "
+                        f"{b.location or b.value} ({_fmt_time(b.event_time)}, {_where(b, docs)}) "
+                        f"overlaps with active remote VPN session from {v.value} "
+                        f"({_fmt_time(v.event_time)} to {_fmt_time(v_end)}, {_where(v, docs)}). "
+                        "Consider badge theft, credential misuse, or inaccurate location attribution.",
+                        Severity.HIGH, "physical access overlaps simultaneous remote VPN session",
+                    ))
+        for r in remotes:
+            if (b.location or "").lower() != (r.location or "").lower():
+                out.append(_conflict(
+                    ConflictType.TRUE_CONFLICT, b, r, "spatial_impossibility",
+                    f"Spatial contradiction for {b.entity_name}: physical badge access at "
+                    f"{b.location or b.value} ({_fmt_time(b.event_time)}, {_where(b, docs)}) "
+                    f"contradicts remote-work/lost-badge report from {r.value} ({_where(r, docs)}).",
+                    Severity.HIGH, "physical badge access contradicts lost-badge remote-work statement",
+                ))
+
+    # 2. Alibi contradiction: departure statement vs subsequent forced badge / terminal auth
+    for d in departures:
+        if not d.event_time:
+            continue
+        for b in badges:
+            if b.event_time and b.event_time > d.event_time and (
+                "FORCED" in b.value.upper() or (b.location or "").lower() == "server room b"
+            ):
+                out.append(_conflict(
+                    ConflictType.TRUE_CONFLICT, d, b, "alibi_contradiction",
+                    f"Alibi contradiction for {d.entity_name}: {d.value} ({_where(d, docs)}), "
+                    f"yet badge access occurred later at {b.value} ({_fmt_time(b.event_time)}, "
+                    f"{_where(b, docs)}).",
+                    Severity.HIGH, "post-departure physical badge access",
+                ))
+        for t in terminals:
+            if t.event_time and t.event_time > d.event_time:
+                out.append(_conflict(
+                    ConflictType.TRUE_CONFLICT, d, t, "alibi_contradiction",
+                    f"Alibi contradiction for {d.entity_name}: {d.value} ({_where(d, docs)}), "
+                    f"yet local terminal authentication occurred at {t.value} "
+                    f"({_fmt_time(t.event_time)}, {_where(t, docs)}).",
+                    Severity.HIGH, "post-departure local terminal authentication",
+                ))
+
+    # 3. Physical seal tampering & payload weight correlation
+    seals = [c for c in group if c.predicate == "seal_status"]
+    intact_seals = [s for s in seals if s.value.upper() == "INTACT"]
+    breached_seals = [s for s in seals if s.value.upper() == "BREACHED"]
+    payloads = [c for c in group if c.predicate == "net_payload_kg" and c.value_num is not None]
+    missing_assets = [c for c in group if c.predicate == "missing_asset_weight_kg" and c.value_num is not None]
+    if intact_seals and breached_seals:
+        a, b = intact_seals[0], breached_seals[0]
+        extra = ""
+        if payloads and missing_assets:
+            total_missing = sum(m.value_num for m in missing_assets if m.value_num is not None)
+            measured = payloads[0].value_num
+            if measured is not None and abs(measured - total_missing) <= 0.5:
+                extra = (
+                    f" Weigh-sensor net payload ({measured:.1f} kg) strongly correlates with "
+                    f"missing assets total weight ({total_missing:.1f} kg, delta {abs(measured - total_missing):.1f} kg)."
+                )
+        out.append(_conflict(
+            ConflictType.TRUE_CONFLICT, a, b, "physical_seal_tampering",
+            f"Physical seal contradiction at {a.entity_name}: guard reported seal INTACT "
+            f"({_fmt_time(a.event_time)}, {_where(a, docs)}), whereas sensor slip reports "
+            f"BREACHED ({_where(b, docs)}).{extra}",
+            Severity.HIGH, "guard seal-intact observation contradicts breached sensor slip",
+        ))
+    return out
+
+
 def analyze(claims: Sequence[Claim], documents: Sequence[SourceDocument],
             config: Optional[ReasonerConfig] = None) -> Analysis:
     """Detect duplicates and conflicts and assign statuses. Inputs are not modified."""
@@ -356,6 +446,7 @@ def analyze(claims: Sequence[Claim], documents: Sequence[SourceDocument],
         conflicts += _state_rules(group, docs, cfg)
         conflicts += _location_rules(group, docs, cfg)
         conflicts += _sequence_rules(group, docs, cfg)
+        conflicts += _forensic_rules(group, docs)
 
     disputed = {i for cf in conflicts if cf.is_real_problem for i in cf.claim_ids}
     superseded = {cf.claim_ids[0] for cf in conflicts

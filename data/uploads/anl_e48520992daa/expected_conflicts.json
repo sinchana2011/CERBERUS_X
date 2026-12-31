@@ -1,0 +1,35 @@
+{
+  "case_id": "CASE-774",
+  "expected_contradictions": [
+    {
+      "id": "CON-774-01",
+      "type": "SPATIAL_IMPOSSIBILITY",
+      "entities": [
+        "Ananya Rao",
+        "EMP-312",
+        "BADGE-312"
+      ],
+      "description": "Badge BADGE-312 physically entered Server Room B at 22:14 IST, while VPN session SES-4401 was simultaneously active from Mysuru, Karnataka (21:45-23:30 IST). Guard log also notes she reported her badge lost earlier that week."
+    },
+    {
+      "id": "CON-774-02",
+      "type": "ALIBI_CONTRADICTION",
+      "entities": [
+        "Vikram Desai",
+        "EMP-104",
+        "BADGE-104"
+      ],
+      "description": "Vikram Desai and the security guard state he left the building at 22:15 IST, yet BADGE-104 forced open Server Room B at 23:02:11 IST and local terminal TERM-SRB-02 authenticated him at 23:05:12 IST to export VOL-HELIOS-09."
+    },
+    {
+      "id": "CON-774-03",
+      "type": "PHYSICAL_SEAL_TAMPERING",
+      "entities": [
+        "Loading Dock",
+        "Seal #LD-881",
+        "Mahesh Gowda"
+      ],
+      "description": "Guard reported Seal #LD-881 intact and no activity at 23:25 IST, but badge telemetry recorded an exit at 23:19:44 IST and the dock weigh-sensor logged an 18.1 kg payload delta matching the missing hardware (14.2 kg + 3.8 kg = 18.0 kg)."
+    }
+  ]
+}

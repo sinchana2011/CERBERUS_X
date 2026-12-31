@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   FileText,
   Play,
+  ScanLine,
   ShieldAlert,
   Trash2,
   UploadCloud,
@@ -16,6 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { ScanDocumentPanel } from "@/components/scan/ScanDocumentPanel";
 import { useAnalysis } from "@/context/AnalysisContext";
 import { useNotifications } from "@/context/NotificationContext";
 import { extractApiError, uploadEvidenceFiles } from "@/lib/api";
@@ -28,6 +30,7 @@ export function UploadPage() {
   const { health, selectAnalysis, loadDemoDataset, demoLoading } = useAnalysis();
   const { notify } = useNotifications();
 
+  const [mode, setMode] = React.useState<"upload" | "scan">("upload");
   const [files, setFiles] = React.useState<File[]>([]);
   const [dragging, setDragging] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
@@ -117,6 +120,30 @@ export function UploadPage() {
         </Alert>
       )}
 
+      {/* Mode Switcher: Upload Documents vs Scan Documents */}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant={mode === "upload" ? "default" : "outline"}
+          onClick={() => setMode("upload")}
+        >
+          <UploadCloud className="h-4 w-4" />
+          Upload Documents
+        </Button>
+        <Button
+          type="button"
+          variant={mode === "scan" ? "default" : "outline"}
+          onClick={() => setMode("scan")}
+        >
+          <ScanLine className="h-4 w-4" />
+          Scan Documents
+        </Button>
+      </div>
+
+      {mode === "scan" ? (
+        <ScanDocumentPanel onIngestComplete={(res) => setLastUpload(res)} />
+      ) : (
+        <>
       {/* Dropzone */}
       <Card>
         <CardContent className="p-6">
@@ -308,6 +335,8 @@ export function UploadPage() {
             ))}
           </CardContent>
         </Card>
+      )}
+        </>
       )}
     </div>
   );

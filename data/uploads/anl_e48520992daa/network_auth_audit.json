@@ -1,0 +1,28 @@
+{
+  "audit_date": "2026-12-18",
+  "case_ref": "CASE-774",
+  "sessions": [
+    {
+      "session_id": "SES-4401",
+      "user_id": "EMP-312",
+      "employee_name": "Ananya Rao",
+      "auth_type": "VPN_REMOTE",
+      "source_ip": "103.21.244.18",
+      "geo_location": "Mysuru, Karnataka",
+      "login_time": "2026-12-18T21:45:00+05:30",
+      "logout_time": "2026-12-18T23:30:00+05:30",
+      "device_fingerprint": "MAC-DELL-XPS-99A"
+    },
+    {
+      "session_id": "SES-4402",
+      "user_id": "EMP-104",
+      "employee_name": "Vikram Desai",
+      "auth_type": "LOCAL_TERMINAL",
+      "terminal_id": "TERM-SRB-02",
+      "zone": "Server Room B",
+      "login_time": "2026-12-18T23:05:12+05:30",
+      "logout_time": "2026-12-18T23:16:40+05:30",
+      "action_summary": "Exported encrypted backup volume VOL-HELIOS-09 (420 GB)"
+    }
+  ]
+}

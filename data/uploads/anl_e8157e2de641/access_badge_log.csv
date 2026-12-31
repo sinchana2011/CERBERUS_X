@@ -1,0 +1,7 @@
+event_id,badge_id,employee_name,zone,direction,timestamp_ist,door_status
+EVT-901,BADGE-312,Ananya Rao,Main Lobby,IN,2026-12-18 18:10:00,OK
+EVT-902,BADGE-312,Ananya Rao,Server Room B,IN,2026-12-18 22:14:22,OK
+EVT-903,BADGE-312,Ananya Rao,Server Room B,OUT,2026-12-18 22:41:05,OK
+EVT-904,BADGE-312,Ananya Rao,Main Lobby,OUT,2026-12-18 22:55:10,OK
+EVT-905,BADGE-104,Vikram Desai,Server Room B,IN,2026-12-18 23:02:11,FORCED_OPEN
+EVT-906,BADGE-104,Vikram Desai,Loading Dock,OUT,2026-12-18 23:19:44,OK

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional, Union
 
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from core.schemas import FileType, SourceDocument, SourceType, make_id
@@ -150,20 +150,43 @@ def ocr_status(refresh: bool = False) -> tuple[bool, str]:
     return _ocr_cache
 
 
-def _run_ocr(img: Image.Image) -> tuple[str, Optional[float]]:
-    """Run Tesseract; return ``(text, mean_confidence_0_to_100 or None)``."""
+def _preprocess_for_ocr(img: Image.Image) -> Image.Image:
+    """Normalize orientation, contrast, and resolution before running Tesseract."""
+    oriented = ImageOps.exif_transpose(img)
+    gray = oriented.convert("L")
+    contrasted = ImageOps.autocontrast(gray, cutoff=1)
+    w, h = contrasted.size
+    if min(w, h) < 800 and max(w, h) <= 1600:
+        contrasted = contrasted.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    return contrasted
+
+
+def _run_ocr(img: Image.Image, *, timeout: int = 30, retries: int = 1) -> tuple[str, Optional[float]]:
+    """Run Tesseract with preprocessing, timeout, and retry; return ``(text, mean_confidence_0_to_100 or None)``."""
     import pytesseract
-    text = pytesseract.image_to_string(img)
-    confidence: Optional[float] = None
-    try:
-        data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
-        confs = [float(c) for c, t in zip(data["conf"], data["text"])
-                 if str(t).strip() and float(c) >= 0]
-        if confs:
-            confidence = sum(confs) / len(confs)
-    except Exception:  # confidence is best-effort
-        logger.debug("OCR confidence unavailable", exc_info=True)
-    return text, confidence
+    processed = _preprocess_for_ocr(img)
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries + 1):
+        try:
+            text = pytesseract.image_to_string(processed, timeout=timeout)
+            confidence: Optional[float] = None
+            try:
+                data = pytesseract.image_to_data(
+                    processed, output_type=pytesseract.Output.DICT, timeout=timeout
+                )
+                confs = [float(c) for c, t in zip(data["conf"], data["text"])
+                         if str(t).strip() and float(c) >= 0]
+                if confs:
+                    confidence = sum(confs) / len(confs)
+            except Exception:  # confidence is best-effort
+                logger.debug("OCR confidence unavailable", exc_info=True)
+            return text, confidence
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries:
+                logger.warning("OCR attempt %d failed, retrying: %s", attempt + 1, exc)
+    assert last_exc is not None
+    raise last_exc
 
 
 def _ocr_segments(text: str, *, page: Optional[int] = None) -> list[TextSegment]:
@@ -552,6 +575,11 @@ def _parse_image(path: Path, enable_ocr: bool) -> _Parsed:
                 meta["ocr_engine"] = message
                 if confidence is not None:
                     meta["ocr_mean_confidence"] = f"{confidence:.1f}"
+                    if confidence < 65.0:
+                        meta["ocr_low_confidence"] = "true"
+                        warnings.append(
+                            f"Low OCR confidence ({confidence:.1f}%); flagged for manual review."
+                        )
                 segments = _ocr_segments(text)
                 if not segments:
                     warnings.append("OCR ran but found no text in the image.")
@@ -700,18 +728,26 @@ def _pdf_page_segments(fitz: Any, page: Any, page_no: int) -> list[TextSegment]:
     return segments
 
 
-def _ocr_pdf(fitz: Any, pdf: Any, n_pages: int, enable_ocr: bool
-             ) -> tuple[list[TextSegment], list[str], Optional[float]]:
-    """OCR rendered pages of a PDF that has no text layer."""
+def _ocr_pdf_pages(
+    fitz: Any,
+    pdf: Any,
+    page_indices: list[int],
+    enable_ocr: bool,
+) -> tuple[dict[int, list[TextSegment]], list[str], Optional[float]]:
+    """OCR specific 0-based PDF pages that have no digital text layer."""
+    if not page_indices:
+        return {}, [], None
     if not enable_ocr:
-        return [], ["PDF has no text layer and OCR is disabled; no text extracted."], None
+        return {}, ["PDF has scanned/image-only pages and OCR is disabled; no text extracted for those pages."], None
     available, message = ocr_status()
     if not available:
-        return [], [f"PDF has no text layer and OCR is unavailable: {message}."], None
-    segments: list[TextSegment] = []
+        return {}, [f"PDF has scanned/image-only pages and OCR is unavailable: {message}."], None
+    by_page: dict[int, list[TextSegment]] = {}
     confidences: list[float] = []
     warnings: list[str] = []
-    for i in range(n_pages):
+    for i in page_indices:
+        pix = None
+        img = None
         try:
             pix = pdf[i].get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
@@ -719,11 +755,15 @@ def _ocr_pdf(fitz: Any, pdf: Any, n_pages: int, enable_ocr: bool
         except Exception as exc:
             warnings.append(f"OCR failed on page {i + 1}: {exc}")
             continue
-        segments.extend(_ocr_segments(text, page=i + 1))
+        finally:
+            if img is not None:
+                img.close()
+            del pix
+        by_page[i] = _ocr_segments(text, page=i + 1)
         if conf is not None:
             confidences.append(conf)
     mean = sum(confidences) / len(confidences) if confidences else None
-    return segments, warnings, mean
+    return by_page, warnings, mean
 
 
 def _parse_pdf(path: Path, enable_ocr: bool) -> _Parsed:
@@ -743,19 +783,37 @@ def _parse_pdf(path: Path, enable_ocr: bool) -> _Parsed:
         n_pages = min(pdf.page_count, MAX_PDF_PAGES)
         if pdf.page_count > MAX_PDF_PAGES:
             warnings.append(f"PDF has {pdf.page_count} pages; only the first {MAX_PDF_PAGES} were read.")
-        segments: list[TextSegment] = []
+
+        page_segments: list[list[TextSegment]] = []
+        scanned_indices: list[int] = []
         for index in range(n_pages):
-            segments.extend(_pdf_page_segments(fitz, pdf[index], index + 1))
+            segs = _pdf_page_segments(fitz, pdf[index], index + 1)
+            page_segments.append(segs)
+            if not any(s.kind in (SegmentKind.TEXT, SegmentKind.TINY) for s in segs):
+                scanned_indices.append(index)
 
         method, source_type = "pymupdf", None
-        if not any(s.kind in (SegmentKind.TEXT, SegmentKind.TINY) for s in segments):
-            ocr_segs, ocr_warnings, conf = _ocr_pdf(fitz, pdf, n_pages, enable_ocr)
+        if scanned_indices:
+            ocr_by_page, ocr_warnings, conf = _ocr_pdf_pages(fitz, pdf, scanned_indices, enable_ocr)
             warnings.extend(ocr_warnings)
-            if ocr_segs:
-                segments.extend(ocr_segs)
-                method, source_type = "pymupdf+tesseract", SourceType.OCR_IMAGE
+            any_ocr = False
+            for idx, ocr_segs in ocr_by_page.items():
+                if ocr_segs:
+                    page_segments[idx].extend(ocr_segs)
+                    any_ocr = True
+            if any_ocr:
+                method = "pymupdf+tesseract"
+                if len(scanned_indices) == n_pages:
+                    source_type = SourceType.OCR_IMAGE
                 if conf is not None:
                     meta["ocr_mean_confidence"] = f"{conf:.1f}"
+                    if conf < 65.0:
+                        meta["ocr_low_confidence"] = "true"
+                        warnings.append(
+                            f"Low OCR confidence ({conf:.1f}%); flagged for manual review."
+                        )
+
+        segments = [seg for segs in page_segments for seg in segs]
         return _Parsed(text="\n".join(s.text for s in segments), segments=segments,
                        metadata=meta, warnings=warnings, method=method,
                        source_type=source_type)

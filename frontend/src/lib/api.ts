@@ -61,6 +61,54 @@ export async function uploadEvidenceFiles(
   return data;
 }
 
+export interface ScanPreviewPage {
+  page: number;
+  filename: string;
+  text: string;
+  confidence: number | null;
+  low_confidence: boolean;
+  warning: string | null;
+}
+
+export interface ScanPreviewResponse {
+  ocr_available: boolean;
+  ocr_message: string;
+  pages: ScanPreviewPage[];
+  combined_text: string;
+}
+
+export async function previewScannedPages(files: File[]): Promise<ScanPreviewResponse> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file);
+  }
+  const { data } = await apiClient.post<ScanPreviewResponse>("/api/scan/preview", form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return data;
+}
+
+export async function ingestScannedDocument(
+  files: File[],
+  documentName: string,
+  onProgress?: (percent: number) => void
+): Promise<UploadAnalysisResponse> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file);
+  }
+  form.append("document_name", documentName || "scanned_document.pdf");
+  const { data } = await apiClient.post<UploadAnalysisResponse>("/api/scan/ingest", form, {
+    headers: { "Content-Type": "multipart/form-data" },
+    onUploadProgress: (evt) => {
+      if (onProgress && evt.total) {
+        onProgress(Math.round((evt.loaded * 100) / evt.total));
+      }
+    },
+  });
+  return data;
+}
+
 export async function runDemoAnalysis(): Promise<UploadAnalysisResponse> {
   const { data } = await apiClient.post<UploadAnalysisResponse>("/api/demo");
   return data;
