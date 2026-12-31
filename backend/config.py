@@ -24,9 +24,12 @@ class BackendSettings:
             os.environ.get("CERBERUS_UPLOAD_DIR", str(DATA_DIR / "uploads"))
         )
     )
-    cors_origins: tuple[str, ...] = (
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
+    cors_origins: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            o.strip()
+            for o in os.environ.get("CERBERUS_CORS_ORIGINS", "*").split(",")
+            if o.strip()
+        )
     )
 
 
