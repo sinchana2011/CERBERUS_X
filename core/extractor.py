@@ -121,24 +121,40 @@ class _Parsed:
 _ocr_cache: Optional[tuple[bool, str]] = None
 
 
+def _resolve_tesseract_cmd() -> Optional[str]:
+    """Resolve the Tesseract executable path from env, PATH, or Windows defaults."""
+    override = os.environ.get("TESSERACT_CMD")
+    if override:
+        return override
+    which_path = shutil.which("tesseract")
+    if which_path:
+        return which_path
+    if os.name == "nt":
+        for candidate in _WINDOWS_TESSERACT_PATHS:
+            if Path(candidate).exists():
+                return candidate
+    return None
+
+
 def _probe_ocr() -> tuple[bool, str]:
     try:
         import pytesseract
     except ImportError:
+        logger.warning("OCR unavailable: pytesseract is not installed.")
         return False, "pytesseract is not installed (pip install pytesseract)"
-    override = os.environ.get("TESSERACT_CMD")
-    if override:
-        pytesseract.pytesseract.tesseract_cmd = override
-    elif shutil.which("tesseract") is None:
-        for candidate in _WINDOWS_TESSERACT_PATHS:
-            if Path(candidate).exists():
-                pytesseract.pytesseract.tesseract_cmd = candidate
-                break
+
+    cmd = _resolve_tesseract_cmd()
+    if cmd:
+        pytesseract.pytesseract.tesseract_cmd = cmd
+
     try:
         version = pytesseract.get_tesseract_version()
-    except Exception:
-        return False, ("Tesseract OCR program not found. Install it (Windows: UB Mannheim "
-                       "build) or set the TESSERACT_CMD environment variable")
+    except Exception as exc:
+        logger.warning("Tesseract OCR probe failed (cmd=%r): %s", cmd, exc)
+        return False, (
+            "Tesseract OCR program not found. Install it (Linux: tesseract-ocr, "
+            "Windows: UB Mannheim build) or set the TESSERACT_CMD environment variable"
+        )
     return True, f"Tesseract {version}"
 
 
@@ -148,6 +164,36 @@ def ocr_status(refresh: bool = False) -> tuple[bool, str]:
     if _ocr_cache is None or refresh:
         _ocr_cache = _probe_ocr()
     return _ocr_cache
+
+
+def get_ocr_details(refresh: bool = False) -> dict[str, Any]:
+    """Return detailed OCR diagnostics including version, executable path, and languages."""
+    available, message = ocr_status(refresh=refresh)
+    cmd = _resolve_tesseract_cmd()
+    version_str: Optional[str] = None
+    languages: list[str] = []
+    error: Optional[str] = None if available else message
+
+    if available:
+        try:
+            import pytesseract
+
+            version_str = str(pytesseract.get_tesseract_version())
+            try:
+                languages = list(pytesseract.get_languages(config=""))
+            except Exception as exc:
+                logger.debug("Could not query Tesseract languages: %s", exc)
+        except Exception as exc:
+            error = str(exc)
+
+    return {
+        "ocr_available": available,
+        "tesseract_version": version_str,
+        "executable_path": cmd,
+        "languages": languages,
+        "message": message,
+        "error": error,
+    }
 
 
 def _preprocess_for_ocr(img: Image.Image) -> Image.Image:

@@ -22,12 +22,13 @@ from backend.schemas import (
     ForensicsResponse,
     GraphResponse,
     HealthResponse,
+    OcrHealthResponse,
     UploadAnalysisResponse,
 )
 from backend.scan_service import build_searchable_pdf, preview_scanned_pages
 from backend.service import AnalysisNotFoundError, CerberusService, InvalidUploadError
 from core import llm as core_llm
-from core.extractor import EXTENSION_TYPES, ocr_status
+from core.extractor import EXTENSION_TYPES, get_ocr_details, ocr_status
 from core.schemas import ConflictType, Severity
 
 
@@ -75,6 +76,11 @@ def create_app(settings: Optional[BackendSettings] = None) -> FastAPI:
             ollama_message=llm.message,
             supported_extensions=sorted(EXTENSION_TYPES.keys()),
         )
+
+    @app.get("/api/health/ocr", response_model=OcrHealthResponse, tags=["system"])
+    def health_ocr(refresh: bool = Query(False, description="Re-probe Tesseract OCR availability")) -> OcrHealthResponse:
+        details = get_ocr_details(refresh=refresh)
+        return OcrHealthResponse(**details)
 
     @app.post(
         "/api/upload",

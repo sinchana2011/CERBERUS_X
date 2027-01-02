@@ -36,6 +36,15 @@ class HealthResponse(BaseModel):
     supported_extensions: list[str] = Field(default_factory=list)
 
 
+class OcrHealthResponse(BaseModel):
+    ocr_available: bool
+    tesseract_version: Optional[str] = None
+    executable_path: Optional[str] = None
+    languages: list[str] = Field(default_factory=list)
+    message: str
+    error: Optional[str] = None
+
+
 class AnalysisCounts(BaseModel):
     documents: int
     entities: int
