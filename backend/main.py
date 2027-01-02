@@ -24,6 +24,7 @@ from backend.schemas import (
     HealthResponse,
     OcrHealthResponse,
     UploadAnalysisResponse,
+    UploadJobResponse,
 )
 from backend.scan_service import build_searchable_pdf, preview_scanned_pages
 from backend.service import AnalysisNotFoundError, CerberusService, InvalidUploadError
@@ -103,6 +104,45 @@ def create_app(settings: Optional[BackendSettings] = None) -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(exc),
             ) from exc
+
+    @app.post(
+        "/api/upload/async",
+        response_model=UploadJobResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["analysis"],
+    )
+    async def upload_evidence_async(
+        files: list[UploadFile] = File(...),
+        service: CerberusService = Depends(get_service),
+    ) -> UploadJobResponse:
+        payloads: list[tuple[str, bytes]] = []
+        for upload in files:
+            content = await upload.read()
+            payloads.append((upload.filename or "", content))
+        try:
+            return service.start_async_ingest(payloads)
+        except InvalidUploadError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+    @app.get(
+        "/api/upload/status/{job_id}",
+        response_model=UploadJobResponse,
+        tags=["analysis"],
+    )
+    def upload_status(
+        job_id: str,
+        service: CerberusService = Depends(get_service),
+    ) -> UploadJobResponse:
+        job = service.get_ingest_job(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Upload job '{job_id}' not found.",
+            )
+        return job
 
     @app.post("/api/scan/preview", tags=["analysis"])
     async def scan_preview(

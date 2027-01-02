@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections import defaultdict
 from pathlib import Path
@@ -31,6 +32,7 @@ from backend.schemas import (
     ReactFlowNode,
     ReactFlowPosition,
     UploadAnalysisResponse,
+    UploadJobResponse,
 )
 from core.digital_twin import DigitalTwin
 from core.extractor import MAX_FILE_BYTES, save_upload
@@ -51,6 +53,10 @@ from pipeline import run_pipeline
 
 class AnalysisNotFoundError(KeyError):
     """Raised when an analysis_id does not exist in SQLite."""
+
+
+_INGEST_JOBS: dict[str, UploadJobResponse] = {}
+_INGEST_JOBS_LOCK = threading.Lock()
 
 
 class InvalidUploadError(ValueError):
@@ -178,6 +184,104 @@ class CerberusService:
             documents=[_doc_dto(d) for d in analysis.documents],
         )
 
+    def start_async_ingest(self, files: list[tuple[str, bytes]]) -> UploadJobResponse:
+        if not files:
+            raise InvalidUploadError("At least one file must be uploaded.")
+
+        analysis_id = f"anl_{uuid.uuid4().hex[:12]}"
+        run_upload_dir = self.upload_dir / analysis_id
+        saved_paths: list[Path] = []
+
+        for filename, data in files:
+            if not filename or not filename.strip():
+                raise InvalidUploadError("Uploaded file is missing a filename.")
+            if not data:
+                raise InvalidUploadError(f"Uploaded file '{filename}' is empty.")
+            if len(data) > MAX_FILE_BYTES:
+                raise InvalidUploadError(
+                    f"Uploaded file '{filename}' exceeds the {MAX_FILE_BYTES // (1024 * 1024)} MB limit."
+                )
+            saved_paths.append(save_upload(filename, data, run_upload_dir))
+
+        job_id = f"job_{uuid.uuid4().hex[:12]}"
+        initial = UploadJobResponse(
+            job_id=job_id,
+            status="queued",
+            progress=30,
+            stage_message=f"Queued {len(saved_paths)} file(s) for extraction and OCR...",
+        )
+        with _INGEST_JOBS_LOCK:
+            _INGEST_JOBS[job_id] = initial
+
+        def _worker() -> None:
+            try:
+                self._update_job(job_id, status="extracting", progress=45, stage_message="Extracting text and running OCR...")
+                pipeline_result = run_pipeline(saved_paths, save=False)
+                ok_reports = [
+                    r for r in pipeline_result.file_reports if r.status in ("ok", "duplicate")
+                ]
+                if not ok_reports:
+                    reasons = "; ".join(
+                        r.error or "; ".join(r.warnings)
+                        for r in pipeline_result.file_reports
+                        if r.error or r.warnings
+                    ) or "; ".join(pipeline_result.warnings) or "No readable documents could be extracted."
+                    self._update_job(job_id, status="failed", progress=100, stage_message="Extraction failed.", error=reasons)
+                    return
+
+                self._update_job(job_id, status="storing", progress=85, stage_message="Storing analysis and evidence graph...")
+                analysis = pipeline_result.analysis
+                self.repo.save_analysis(analysis_id, analysis)
+                result = UploadAnalysisResponse(
+                    analysis_id=analysis_id,
+                    created_at=analysis.created_at,
+                    counts=_counts(analysis),
+                    warnings=analysis.warnings,
+                    documents=[_doc_dto(d) for d in analysis.documents],
+                )
+                self._update_job(
+                    job_id,
+                    status="completed",
+                    progress=100,
+                    stage_message="Ingestion completed.",
+                    result=result,
+                )
+            except Exception as exc:
+                self._update_job(
+                    job_id,
+                    status="failed",
+                    progress=100,
+                    stage_message="Ingestion failed.",
+                    error=str(exc),
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return initial
+
+    def _update_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        progress: int,
+        stage_message: str,
+        result: Optional[UploadAnalysisResponse] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        with _INGEST_JOBS_LOCK:
+            _INGEST_JOBS[job_id] = UploadJobResponse(
+                job_id=job_id,
+                status=status,
+                progress=progress,
+                stage_message=stage_message,
+                result=result,
+                error=error,
+            )
+
+    def get_ingest_job(self, job_id: str) -> Optional[UploadJobResponse]:
+        with _INGEST_JOBS_LOCK:
+            return _INGEST_JOBS.get(job_id)
+
     def ingest_demo(self, include_bonus_image: bool = True) -> UploadAnalysisResponse:
         demo_dir = BASE_DIR / "demo_data"
         candidates = [
@@ -207,6 +311,104 @@ class CerberusService:
             warnings=analysis.warnings,
             documents=[_doc_dto(d) for d in analysis.documents],
         )
+
+    def start_async_ingest(self, files: list[tuple[str, bytes]]) -> UploadJobResponse:
+        if not files:
+            raise InvalidUploadError("At least one file must be uploaded.")
+
+        analysis_id = f"anl_{uuid.uuid4().hex[:12]}"
+        run_upload_dir = self.upload_dir / analysis_id
+        saved_paths: list[Path] = []
+
+        for filename, data in files:
+            if not filename or not filename.strip():
+                raise InvalidUploadError("Uploaded file is missing a filename.")
+            if not data:
+                raise InvalidUploadError(f"Uploaded file '{filename}' is empty.")
+            if len(data) > MAX_FILE_BYTES:
+                raise InvalidUploadError(
+                    f"Uploaded file '{filename}' exceeds the {MAX_FILE_BYTES // (1024 * 1024)} MB limit."
+                )
+            saved_paths.append(save_upload(filename, data, run_upload_dir))
+
+        job_id = f"job_{uuid.uuid4().hex[:12]}"
+        initial = UploadJobResponse(
+            job_id=job_id,
+            status="queued",
+            progress=30,
+            stage_message=f"Queued {len(saved_paths)} file(s) for extraction and OCR...",
+        )
+        with _INGEST_JOBS_LOCK:
+            _INGEST_JOBS[job_id] = initial
+
+        def _worker() -> None:
+            try:
+                self._update_job(job_id, status="extracting", progress=45, stage_message="Extracting text and running OCR...")
+                pipeline_result = run_pipeline(saved_paths, save=False)
+                ok_reports = [
+                    r for r in pipeline_result.file_reports if r.status in ("ok", "duplicate")
+                ]
+                if not ok_reports:
+                    reasons = "; ".join(
+                        r.error or "; ".join(r.warnings)
+                        for r in pipeline_result.file_reports
+                        if r.error or r.warnings
+                    ) or "; ".join(pipeline_result.warnings) or "No readable documents could be extracted."
+                    self._update_job(job_id, status="failed", progress=100, stage_message="Extraction failed.", error=reasons)
+                    return
+
+                self._update_job(job_id, status="storing", progress=85, stage_message="Storing analysis and evidence graph...")
+                analysis = pipeline_result.analysis
+                self.repo.save_analysis(analysis_id, analysis)
+                result = UploadAnalysisResponse(
+                    analysis_id=analysis_id,
+                    created_at=analysis.created_at,
+                    counts=_counts(analysis),
+                    warnings=analysis.warnings,
+                    documents=[_doc_dto(d) for d in analysis.documents],
+                )
+                self._update_job(
+                    job_id,
+                    status="completed",
+                    progress=100,
+                    stage_message="Ingestion completed.",
+                    result=result,
+                )
+            except Exception as exc:
+                self._update_job(
+                    job_id,
+                    status="failed",
+                    progress=100,
+                    stage_message="Ingestion failed.",
+                    error=str(exc),
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return initial
+
+    def _update_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        progress: int,
+        stage_message: str,
+        result: Optional[UploadAnalysisResponse] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        with _INGEST_JOBS_LOCK:
+            _INGEST_JOBS[job_id] = UploadJobResponse(
+                job_id=job_id,
+                status=status,
+                progress=progress,
+                stage_message=stage_message,
+                result=result,
+                error=error,
+            )
+
+    def get_ingest_job(self, job_id: str) -> Optional[UploadJobResponse]:
+        with _INGEST_JOBS_LOCK:
+            return _INGEST_JOBS.get(job_id)
 
     def list_analyses(self) -> AnalysisListResponse:
         rows = self.repo.list_analyses()

@@ -45,6 +45,15 @@ class OcrHealthResponse(BaseModel):
     error: Optional[str] = None
 
 
+class UploadJobResponse(BaseModel):
+    job_id: str
+    status: str
+    progress: int = 0
+    stage_message: str = ""
+    result: Optional[UploadAnalysisResponse] = None
+    error: Optional[str] = None
+
+
 class AnalysisCounts(BaseModel):
     documents: int
     entities: int

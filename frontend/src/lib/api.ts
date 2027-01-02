@@ -21,7 +21,7 @@ export const API_BASE_URL =
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 60_000,
+  timeout: 300_000,
 });
 
 export function extractApiError(error: unknown): string {
@@ -42,23 +42,52 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return data;
 }
 
+export interface UploadJobResponse {
+  job_id: string;
+  status: string;
+  progress: number;
+  stage_message: string;
+  result?: UploadAnalysisResponse | null;
+  error?: string | null;
+}
+
 export async function uploadEvidenceFiles(
   files: File[],
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  onStage?: (stage: string) => void
 ): Promise<UploadAnalysisResponse> {
   const form = new FormData();
   for (const file of files) {
     form.append("files", file);
   }
-  const { data } = await apiClient.post<UploadAnalysisResponse>("/api/upload", form, {
+  onStage?.("Uploading files to server...");
+  const { data: job } = await apiClient.post<UploadJobResponse>("/api/upload/async", form, {
     headers: { "Content-Type": "multipart/form-data" },
     onUploadProgress: (evt) => {
       if (onProgress && evt.total) {
-        onProgress(Math.round((evt.loaded * 100) / evt.total));
+        onProgress(Math.round((evt.loaded * 30) / evt.total));
       }
     },
   });
-  return data;
+
+  onProgress?.(job.progress);
+  onStage?.(job.stage_message);
+
+  // Poll for background ingestion completion
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const { data: status } = await apiClient.get<UploadJobResponse>(
+      `/api/upload/status/${job.job_id}`
+    );
+    onProgress?.(status.progress);
+    onStage?.(status.stage_message);
+    if (status.status === "completed" && status.result) {
+      return status.result;
+    }
+    if (status.status === "failed") {
+      throw new Error(status.error || "Ingestion failed.");
+    }
+  }
 }
 
 export interface ScanPreviewPage {

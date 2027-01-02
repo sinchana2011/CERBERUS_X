@@ -35,6 +35,7 @@ export function UploadPage() {
   const [dragging, setDragging] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const [progress, setProgress] = React.useState(0);
+  const [stageMessage, setStageMessage] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [lastUpload, setLastUpload] = React.useState<UploadAnalysisResponse | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -59,9 +60,10 @@ export function UploadPage() {
     if (files.length === 0 || uploading) return;
     setUploading(true);
     setProgress(0);
+    setStageMessage("Uploading files...");
     setError(null);
     try {
-      const res = await uploadEvidenceFiles(files, setProgress);
+      const res = await uploadEvidenceFiles(files, setProgress, setStageMessage);
       setLastUpload(res);
       const ok = await selectAnalysis(res.analysis_id);
       if (!ok) {
@@ -249,7 +251,7 @@ export function UploadPage() {
               {uploading && (
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs text-[#77736A]">
-                    <span>Uploading & running extraction, graph, and conflict analysis...</span>
+                    <span>{stageMessage || "Uploading & running extraction, graph, and conflict analysis..."}</span>
                     <span className="font-mono font-medium text-[#C87620]">{progress}%</span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-[#E8E4DA]">
